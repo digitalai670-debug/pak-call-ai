@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.telephony.SmsManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -226,7 +228,9 @@ private fun PakCallAppShell() {
                 onRequestPerms = {
                     val list = mutableListOf(
                         Manifest.permission.READ_PHONE_STATE,
-                        Manifest.permission.READ_CONTACTS
+                        Manifest.permission.READ_CONTACTS,
+                        Manifest.permission.CALL_PHONE,
+                        Manifest.permission.SEND_SMS
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         list.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -531,12 +535,7 @@ private fun AiAssistantTab(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            val uri = if (targetNumber.isNotBlank()) {
-                                                Uri.parse("tel:${targetNumber}")
-                                            } else {
-                                                Uri.parse("tel:")
-                                            }
-                                            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+                                            placeDirectCall(context, targetNumber)
                                         }
                                     ) {
                                         Text("Call")
@@ -550,11 +549,7 @@ private fun AiAssistantTab(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
-                                                data = Uri.parse("smsto:${targetNumber}")
-                                                putExtra("sms_body", res.messageText)
-                                            }
-                                            context.startActivity(smsIntent)
+                                            sendDirectSms(context, targetNumber, res.messageText)
                                         }
                                     ) {
                                         Text("SMS")
@@ -986,6 +981,61 @@ private fun CallRow(call: ScreenedCall) {
                 color = if (call.action == "BLOCKED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
         }
+    }
+}
+
+private fun placeDirectCall(context: Context, rawPhone: String) {
+    val uri = if (rawPhone.isNotBlank()) Uri.parse("tel:$rawPhone") else Uri.parse("tel:")
+    val canDirectCall = rawPhone.isNotBlank() && hasPermission(context, Manifest.permission.CALL_PHONE)
+    val intent = Intent(if (canDirectCall) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
+    try {
+        context.startActivity(intent)
+        if (!canDirectCall && rawPhone.isNotBlank()) {
+            Toast.makeText(
+                context,
+                "Grant Phone permission on Home tab for instant Auto-Call.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to place call.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sendDirectSms(context: Context, rawPhone: String, message: String) {
+    val canDirectSms = rawPhone.isNotBlank() &&
+        message.isNotBlank() &&
+        hasPermission(context, Manifest.permission.SEND_SMS)
+
+    if (canDirectSms) {
+        try {
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            }
+            val parts = smsManager.divideMessage(message)
+            if (parts.size > 1) {
+                smsManager.sendMultipartTextMessage(rawPhone, null, parts, null, null)
+            } else {
+                smsManager.sendTextMessage(rawPhone, null, message, null, null)
+            }
+            Toast.makeText(context, "SMS sent to $rawPhone!", Toast.LENGTH_SHORT).show()
+            return
+        } catch (_: Exception) {
+            // Fall through to SMS composer
+        }
+    }
+
+    val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
+        data = Uri.parse("smsto:$rawPhone")
+        putExtra("sms_body", message)
+    }
+    try {
+        context.startActivity(smsIntent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to open SMS app.", Toast.LENGTH_SHORT).show()
     }
 }
 
