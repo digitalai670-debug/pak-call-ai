@@ -18,7 +18,7 @@ data class AiCallSummary(
 
 object GeminiCallAssistant {
 
-    private const val MODEL = "gemini-2.5-flash"
+    private const val MODEL = "gemini-3.5-flash-lite"
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
 
     val supportedLanguages = listOf("Roman Urdu", "Urdu", "English")
