@@ -1,7 +1,9 @@
 package com.pakcall.ai
 
 import android.Manifest
+import android.app.Activity
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,7 +33,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -41,6 +47,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -53,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,12 +78,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.pakcall.ai.ai.AiCallSummary
+import com.pakcall.ai.ai.AiCommandParser
+import com.pakcall.ai.ai.AiCommandResult
 import com.pakcall.ai.ai.GeminiCallAssistant
 import com.pakcall.ai.call.CallOverlayService
+import com.pakcall.ai.call.ContactLookup
+import com.pakcall.ai.call.ContactMatch
+import com.pakcall.ai.call.WhatsAppNotificationListener
 import com.pakcall.ai.data.CallLogStore
 import com.pakcall.ai.data.ScreenedCall
 import com.pakcall.ai.ui.theme.PakCallAITheme
 import kotlinx.coroutines.launch
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,7 +101,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             PakCallAITheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    PakCallHomeScreen()
+                    PakCallAppShell()
                 }
             }
         }
@@ -94,36 +110,22 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PakCallHomeScreen() {
+private fun PakCallAppShell() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    var selectedTab by remember { mutableIntStateOf(0) }
     var hasScreeningRole by remember { mutableStateOf(checkCallScreeningRole(context)) }
     var hasOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasPhonePerm by remember { mutableStateOf(hasPermission(context, Manifest.permission.READ_PHONE_STATE)) }
     var hasContactsPerm by remember { mutableStateOf(hasPermission(context, Manifest.permission.READ_CONTACTS)) }
     var hasNotificationsPerm by remember { mutableStateOf(hasNotificationPermission(context)) }
-    var blockInput by remember { mutableStateOf("") }
+    var hasNotifListener by remember { mutableStateOf(isNotificationListenerEnabled(context)) }
 
     val recentCalls by CallLogStore.recentCalls.collectAsState()
     val blockedNumbers by CallLogStore.blockedNumbers.collectAsState()
     val savedApiKey by CallLogStore.geminiApiKey.collectAsState()
     val selectedLanguage by CallLogStore.aiLanguage.collectAsState()
-
-    var apiKeyInput by remember { mutableStateOf("") }
-    var apiKeySavedMsg by remember { mutableStateOf(false) }
-    var testCallerInput by remember { mutableStateOf("+92 300 1234567") }
-    var testContextInput by remember { mutableStateOf("") }
-    var isAnalyzing by remember { mutableStateOf(false) }
-    var aiSummaryResult by remember { mutableStateOf<AiCallSummary?>(null) }
-    var aiErrorMsg by remember { mutableStateOf<String?>(null) }
-    val coroutineScope = rememberCoroutineScope()
-
-    LaunchedEffect(savedApiKey) {
-        if (apiKeyInput.isEmpty() && savedApiKey.isNotEmpty()) {
-            apiKeyInput = savedApiKey
-        }
-    }
 
     fun refreshStatus() {
         hasScreeningRole = checkCallScreeningRole(context)
@@ -131,6 +133,7 @@ private fun PakCallHomeScreen() {
         hasPhonePerm = hasPermission(context, Manifest.permission.READ_PHONE_STATE)
         hasContactsPerm = hasPermission(context, Manifest.permission.READ_CONTACTS)
         hasNotificationsPerm = hasNotificationPermission(context)
+        hasNotifListener = isNotificationListenerEnabled(context)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -167,371 +170,727 @@ private fun PakCallHomeScreen() {
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item { Spacer(Modifier.height(4.dp)) }
-
-            item {
-                val allReady = hasScreeningRole && hasOverlay && hasPhonePerm && hasNotificationsPerm
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (allReady) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(
-                            text = if (allReady) "Protection Active" else "Setup Required",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (allReady) {
-                                "Incoming calls are being screened on your device."
-                            } else {
-                                "Grant the permissions below to enable AI call screening."
-                            },
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        if (hasOverlay) {
-                            Spacer(Modifier.height(10.dp))
-                            Button(
-                                onClick = {
-                                    CallOverlayService.show(
-                                        context = context,
-                                        number = "+92 300 1234567",
-                                        displayName = "Ali (Demo Caller)",
-                                        mode = CallOverlayService.MODE_CALLER_ID,
-                                        status = "Screened · Allowed"
-                                    )
-                                }
-                            ) {
-                                Text("Test Caller ID Overlay")
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                PermissionCard(
-                    title = "Call Screening Role",
-                    description = "Lets PakCall AI inspect incoming calls.",
-                    granted = hasScreeningRole,
-                    actionLabel = "Set Default",
-                    onAction = {
-                        val roleManager = context.getSystemService(RoleManager::class.java)
-                        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
-                            roleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
-                        }
-                    }
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                    label = { Text("Home") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                    label = { Text("AI") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.Call, contentDescription = null) },
+                    label = { Text("Calls") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("Settings") }
                 )
             }
-
-            item {
-                PermissionCard(
-                    title = "Overlay Window",
-                    description = "Shows Caller ID and post-call summary cards.",
-                    granted = hasOverlay,
-                    actionLabel = "Allow",
-                    onAction = {
-                        val intent = Intent(
+        }
+    ) { padding ->
+        when (selectedTab) {
+            0 -> HomeTab(
+                modifier = Modifier.padding(padding),
+                hasScreeningRole = hasScreeningRole,
+                hasOverlay = hasOverlay,
+                hasPhonePerm = hasPhonePerm,
+                hasContactsPerm = hasContactsPerm,
+                hasNotificationsPerm = hasNotificationsPerm,
+                hasNotifListener = hasNotifListener,
+                onRequestRole = {
+                    val roleManager = context.getSystemService(RoleManager::class.java)
+                    if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
+                        roleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING))
+                    }
+                },
+                onRequestOverlay = {
+                    context.startActivity(
+                        Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                             Uri.parse("package:${context.packageName}")
                         )
-                        context.startActivity(intent)
+                    )
+                },
+                onRequestPerms = {
+                    val list = mutableListOf(
+                        Manifest.permission.READ_PHONE_STATE,
+                        Manifest.permission.READ_CONTACTS
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        list.add(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                )
-            }
+                    permsLauncher.launch(list.toTypedArray())
+                },
+                onRequestNotifListener = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                },
+                onTestOverlay = {
+                    CallOverlayService.show(
+                        context = context,
+                        number = "+92 300 1234567",
+                        displayName = "Ali (Demo Caller)",
+                        mode = CallOverlayService.MODE_CALLER_ID,
+                        status = "Screened · Allowed"
+                    )
+                }
+            )
 
-            item {
-                val corePermsGranted = hasPhonePerm && hasContactsPerm && hasNotificationsPerm
-                PermissionCard(
-                    title = "Phone, Contacts & Notifications",
-                    description = "Identify callers and alert you on screened calls.",
-                    granted = corePermsGranted,
-                    actionLabel = "Grant",
-                    onAction = {
-                        val list = mutableListOf(
-                            Manifest.permission.READ_PHONE_STATE,
-                            Manifest.permission.READ_CONTACTS
-                        )
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            list.add(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        permsLauncher.launch(list.toTypedArray())
+            1 -> AiAssistantTab(
+                modifier = Modifier.padding(padding),
+                savedApiKey = savedApiKey,
+                selectedLanguage = selectedLanguage,
+                hasOverlay = hasOverlay,
+                onGoSettings = { selectedTab = 3 }
+            )
+
+            2 -> CallsTab(
+                modifier = Modifier.padding(padding),
+                recentCalls = recentCalls,
+                blockedNumbers = blockedNumbers
+            )
+
+            3 -> SettingsTab(
+                modifier = Modifier.padding(padding),
+                savedApiKey = savedApiKey,
+                selectedLanguage = selectedLanguage
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeTab(
+    modifier: Modifier,
+    hasScreeningRole: Boolean,
+    hasOverlay: Boolean,
+    hasPhonePerm: Boolean,
+    hasContactsPerm: Boolean,
+    hasNotificationsPerm: Boolean,
+    hasNotifListener: Boolean,
+    onRequestRole: () -> Unit,
+    onRequestOverlay: () -> Unit,
+    onRequestPerms: () -> Unit,
+    onRequestNotifListener: () -> Unit,
+    onTestOverlay: () -> Unit
+) {
+    val allReady = hasScreeningRole && hasOverlay && hasPhonePerm && hasNotificationsPerm
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(Modifier.height(4.dp)) }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (allReady) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
                     }
-                )
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        text = if (allReady) "Protection Active" else "Setup Required",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (allReady) {
+                            "Incoming calls are being screened on your device."
+                        } else {
+                            "Grant the permissions below to enable AI call screening."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (hasOverlay) {
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = onTestOverlay) {
+                            Text("Test Caller ID Overlay")
+                        }
+                    }
+                }
             }
+        }
 
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Gemini AI Summary (Free Tier)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+        item {
+            PermissionCard(
+                title = "Call Screening Role",
+                description = "Lets PakCall AI inspect incoming SIM calls.",
+                granted = hasScreeningRole,
+                actionLabel = "Set Default",
+                onAction = onRequestRole
+            )
+        }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GeminiCallAssistant.supportedLanguages.forEach { lang ->
-                                FilterChip(
-                                    selected = selectedLanguage == lang,
-                                    onClick = { CallLogStore.saveAiLanguage(lang) },
-                                    label = { Text(lang) }
-                                )
-                            }
-                        }
+        item {
+            PermissionCard(
+                title = "Overlay Window",
+                description = "Shows Caller ID and post-call summary cards.",
+                granted = hasOverlay,
+                actionLabel = "Allow",
+                onAction = onRequestOverlay
+            )
+        }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = apiKeyInput,
-                                onValueChange = {
-                                    apiKeyInput = it
-                                    apiKeySavedMsg = false
-                                },
-                                label = { Text("Gemini API Key") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = {
-                                    CallLogStore.saveGeminiApiKey(apiKeyInput)
-                                    apiKeySavedMsg = true
-                                }
-                            ) {
-                                Text("Save")
-                            }
-                        }
+        item {
+            PermissionCard(
+                title = "Phone, Contacts & Notifications",
+                description = "Identify callers and find contacts for AI commands.",
+                granted = hasPhonePerm && hasContactsPerm && hasNotificationsPerm,
+                actionLabel = "Grant",
+                onAction = onRequestPerms
+            )
+        }
 
-                        if (apiKeySavedMsg || savedApiKey.isNotEmpty()) {
-                            Text(
-                                text = if (apiKeySavedMsg) "API key saved on device." else "API key configured.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+        item {
+            PermissionCard(
+                title = "WhatsApp Call Alerts (Optional)",
+                description = "Shows Caller ID popup for incoming WhatsApp calls.",
+                granted = hasNotifListener,
+                actionLabel = "Enable",
+                onAction = onRequestNotifListener
+            )
+        }
 
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun AiAssistantTab(
+    modifier: Modifier,
+    savedApiKey: String,
+    selectedLanguage: String,
+    hasOverlay: Boolean,
+    onGoSettings: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var commandInput by remember { mutableStateOf("") }
+    var isParsingCommand by remember { mutableStateOf(false) }
+    var commandResult by remember { mutableStateOf<AiCommandResult?>(null) }
+    var matchedContact by remember { mutableStateOf<ContactMatch?>(null) }
+
+    var testCallerInput by remember { mutableStateOf("+92 300 1234567") }
+    var testContextInput by remember { mutableStateOf("") }
+    var isAnalyzing by remember { mutableStateOf(false) }
+    var aiSummaryResult by remember { mutableStateOf<AiCallSummary?>(null) }
+    var aiErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                commandInput = spoken
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(Modifier.height(4.dp)) }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "AI Voice / Text Command",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Example: \"Mama ko call lagao aur bolo aaj nahi aunga\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedTextField(
-                            value = testCallerInput,
-                            onValueChange = { testCallerInput = it },
-                            label = { Text("Caller number") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            value = commandInput,
+                            onValueChange = { commandInput = it },
+                            label = { Text("Command likho ya mic dabao") },
+                            modifier = Modifier.weight(1f)
                         )
-
-                        OutlinedTextField(
-                            value = testContextInput,
-                            onValueChange = { testContextInput = it },
-                            label = { Text("Call note / transcript (e.g. bank OTP scam, delivery)") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Button(
-                            enabled = !isAnalyzing && savedApiKey.isNotBlank() && testContextInput.isNotBlank(),
+                        IconButton(
                             onClick = {
-                                isAnalyzing = true
-                                aiErrorMsg = null
-                                aiSummaryResult = null
-                                coroutineScope.launch {
-                                    val result = GeminiCallAssistant.summarizeCall(
-                                        apiKey = savedApiKey,
-                                        language = selectedLanguage,
-                                        callerName = "Screened Caller",
-                                        phoneNumber = testCallerInput.trim(),
-                                        callContext = testContextInput.trim()
+                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(
+                                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                                     )
-                                    isAnalyzing = false
-                                    result.onSuccess { summary ->
-                                        aiSummaryResult = summary
-                                        CallLogStore.record(
-                                            ScreenedCall(
-                                                number = testCallerInput.trim().ifBlank { "Unknown" },
-                                                displayName = "AI Analyzed (${summary.riskLevel})",
-                                                timestampMillis = System.currentTimeMillis(),
-                                                action = if (summary.riskLevel == "HIGH") "BLOCKED" else "ALLOWED",
-                                                note = "${summary.summary} → ${summary.suggestedAction}"
-                                            )
-                                        )
-                                    }.onFailure { err ->
-                                        aiErrorMsg = err.message ?: "Failed to call Gemini API."
-                                    }
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Command bolain...")
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                                try {
+                                    voiceLauncher.launch(intent)
+                                } catch (_: Exception) {
+                                    aiErrorMsg = "Speech recognizer available nahi hai."
+                                }
+                            }
                         ) {
-                            if (isAnalyzing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Speak",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Button(
+                        enabled = !isParsingCommand && commandInput.isNotBlank(),
+                        onClick = {
+                            isParsingCommand = true
+                            commandResult = null
+                            matchedContact = null
+                            scope.launch {
+                                val parsed = AiCommandParser.parseCommand(
+                                    apiKey = savedApiKey,
+                                    language = selectedLanguage,
+                                    userCommand = commandInput
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Analyzing...")
-                            } else {
-                                Text("Analyze with Gemini ($selectedLanguage)")
-                            }
-                        }
-
-                        aiErrorMsg?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-
-                        aiSummaryResult?.let { res ->
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = "Risk: ${res.riskLevel}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (res.riskLevel == "HIGH") {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        }
+                                commandResult = parsed
+                                if (parsed.contactQuery.isNotBlank()) {
+                                    matchedContact = ContactLookup.findContactByName(
+                                        context,
+                                        parsed.contactQuery
                                     )
-                                    Text(res.summary, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        "Action: ${res.suggestedAction}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                    if (hasOverlay) {
-                                        TextButton(
-                                            onClick = {
-                                                CallOverlayService.show(
-                                                    context = context,
-                                                    number = testCallerInput.trim(),
-                                                    displayName = "AI Risk: ${res.riskLevel}",
-                                                    mode = CallOverlayService.MODE_POST_CALL,
-                                                    status = res.suggestedAction
-                                                )
-                                            }
-                                        ) {
-                                            Text("Preview as Post-Call Overlay")
-                                        }
-                                    }
                                 }
+                                isParsingCommand = false
                             }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Quick Blocklist (${blockedNumbers.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = blockInput,
-                                onValueChange = { blockInput = it },
-                                label = { Text("Phone number") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = {
-                                    val cleaned = blockInput.trim()
-                                    if (cleaned.isNotEmpty()) {
-                                        CallLogStore.toggleBlock(cleaned)
-                                        blockInput = ""
-                                    }
-                                }
-                            ) {
-                                Text("Add")
-                            }
-                        }
-                        blockedNumbers.forEach { number ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(number, style = MaterialTheme.typography.bodyMedium)
-                                IconButton(onClick = { CallLogStore.toggleBlock(number) }) {
-                                    Icon(Icons.Default.Block, contentDescription = "Unblock")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Text(
-                    "Recent Screened Calls",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-
-            if (recentCalls.isEmpty()) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        if (isParsingCommand) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Samajh raha hoon...")
+                        } else {
+                            Text("Prepare Action ($selectedLanguage)")
+                        }
+                    }
+
+                    commandResult?.let { res ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(res.replyText, fontWeight = FontWeight.SemiBold)
+                                matchedContact?.let { contact ->
+                                    Text(
+                                        "Contact: ${contact.displayName} (${contact.phoneNumber})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } ?: Text(
+                                    "Contact: ${res.contactQuery.ifBlank { "Not found" }} (enter/select manually if needed)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (res.messageText.isNotBlank()) {
+                                    Text(
+                                        "Message: \"${res.messageText}\"",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+
+                                val targetNumber = matchedContact?.phoneNumber.orEmpty()
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val uri = if (targetNumber.isNotBlank()) {
+                                                Uri.parse("tel:${targetNumber}")
+                                            } else {
+                                                Uri.parse("tel:")
+                                            }
+                                            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+                                        }
+                                    ) {
+                                        Text("Call")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            openWhatsAppMessage(context, targetNumber, res.messageText)
+                                        }
+                                    ) {
+                                        Text("WhatsApp")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                                data = Uri.parse("smsto:${targetNumber}")
+                                                putExtra("sms_body", res.messageText)
+                                            }
+                                            context.startActivity(smsIntent)
+                                        }
+                                    ) {
+                                        Text("SMS")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Gemini Call Summary",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    if (savedApiKey.isBlank()) {
                         Text(
-                            text = "No screened calls yet. Once set as Call Screening app, incoming calls will appear here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
+                            "Gemini API key set nahi hai — Settings tab mein ja kar free key add karo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = onGoSettings) {
+                            Text("Open Settings")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = testCallerInput,
+                        onValueChange = { testCallerInput = it },
+                        label = { Text("Caller number") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = testContextInput,
+                        onValueChange = { testContextInput = it },
+                        label = { Text("Call note / transcript") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Button(
+                        enabled = !isAnalyzing && savedApiKey.isNotBlank() && testContextInput.isNotBlank(),
+                        onClick = {
+                            isAnalyzing = true
+                            aiErrorMsg = null
+                            aiSummaryResult = null
+                            scope.launch {
+                                val result = GeminiCallAssistant.summarizeCall(
+                                    apiKey = savedApiKey,
+                                    language = selectedLanguage,
+                                    callerName = "Screened Caller",
+                                    phoneNumber = testCallerInput.trim(),
+                                    callContext = testContextInput.trim()
+                                )
+                                isAnalyzing = false
+                                result.onSuccess { summary ->
+                                    aiSummaryResult = summary
+                                    CallLogStore.record(
+                                        ScreenedCall(
+                                            number = testCallerInput.trim().ifBlank { "Unknown" },
+                                            displayName = "AI Analyzed (${summary.riskLevel})",
+                                            timestampMillis = System.currentTimeMillis(),
+                                            action = if (summary.riskLevel == "HIGH") "BLOCKED" else "ALLOWED",
+                                            note = "${summary.summary} → ${summary.suggestedAction}"
+                                        )
+                                    )
+                                }.onFailure { err ->
+                                    aiErrorMsg = err.message ?: "Failed to call Gemini API."
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isAnalyzing) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Analyzing...")
+                        } else {
+                            Text("Analyze with Gemini ($selectedLanguage)")
+                        }
+                    }
+
+                    aiErrorMsg?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+
+                    aiSummaryResult?.let { res ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Risk: ${res.riskLevel}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (res.riskLevel == "HIGH") {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(res.summary, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Action: ${res.suggestedAction}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                if (hasOverlay) {
+                                    TextButton(
+                                        onClick = {
+                                            CallOverlayService.show(
+                                                context = context,
+                                                number = testCallerInput.trim(),
+                                                displayName = "AI Risk: ${res.riskLevel}",
+                                                mode = CallOverlayService.MODE_POST_CALL,
+                                                status = res.suggestedAction
+                                            )
+                                        }
+                                    ) {
+                                        Text("Preview as Post-Call Overlay")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun CallsTab(
+    modifier: Modifier,
+    recentCalls: List<ScreenedCall>,
+    blockedNumbers: Set<String>
+) {
+    var blockInput by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(Modifier.height(4.dp)) }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Quick Blocklist (${blockedNumbers.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = blockInput,
+                            onValueChange = { blockInput = it },
+                            label = { Text("Phone number") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val cleaned = blockInput.trim()
+                                if (cleaned.isNotEmpty()) {
+                                    CallLogStore.toggleBlock(cleaned)
+                                    blockInput = ""
+                                }
+                            }
+                        ) {
+                            Text("Add")
+                        }
+                    }
+                    blockedNumbers.forEach { number ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(number, style = MaterialTheme.typography.bodyMedium)
+                            IconButton(onClick = { CallLogStore.toggleBlock(number) }) {
+                                Icon(Icons.Default.Block, contentDescription = "Unblock")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                "Recent Screened Calls",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        if (recentCalls.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No screened calls yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(recentCalls) { call ->
+                CallRow(call)
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun SettingsTab(
+    modifier: Modifier,
+    savedApiKey: String,
+    selectedLanguage: String
+) {
+    var apiKeyInput by remember { mutableStateOf(savedApiKey) }
+    var apiKeySavedMsg by remember { mutableStateOf(false) }
+
+    LaunchedEffect(savedApiKey) {
+        if (apiKeyInput.isEmpty() && savedApiKey.isNotEmpty()) {
+            apiKeyInput = savedApiKey
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(Modifier.height(4.dp)) }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "AI Language",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GeminiCallAssistant.supportedLanguages.forEach { lang ->
+                            FilterChip(
+                                selected = selectedLanguage == lang,
+                                onClick = { CallLogStore.saveAiLanguage(lang) },
+                                label = { Text(lang) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Gemini API Key (Free Tier)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = {
+                                apiKeyInput = it
+                                apiKeySavedMsg = false
+                            },
+                            label = { Text("Paste key from AI Studio") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                CallLogStore.saveGeminiApiKey(apiKeyInput)
+                                apiKeySavedMsg = true
+                            }
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                    if (apiKeySavedMsg || savedApiKey.isNotEmpty()) {
+                        Text(
+                            text = if (apiKeySavedMsg) "API key saved on device." else "API key configured.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
-            } else {
-                items(recentCalls) { call ->
-                    CallRow(call)
-                }
             }
-
-            item { Spacer(Modifier.height(24.dp)) }
         }
+
+        item { Spacer(Modifier.height(16.dp)) }
     }
 }
 
@@ -628,6 +987,32 @@ private fun CallRow(call: ScreenedCall) {
             )
         }
     }
+}
+
+private fun openWhatsAppMessage(context: Context, rawPhone: String, message: String) {
+    val encodedMsg = URLEncoder.encode(message, "UTF-8")
+    val digits = rawPhone.replace(Regex("[^0-9]"), "")
+    val formatted = when {
+        digits.startsWith("0") && digits.length == 11 -> "92${digits.drop(1)}"
+        else -> digits
+    }
+    val uri = if (formatted.isNotBlank()) {
+        Uri.parse("https://wa.me/$formatted?text=$encodedMsg")
+    } else {
+        Uri.parse("https://api.whatsapp.com/send?text=$encodedMsg")
+    }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    } catch (_: Exception) {
+        // WhatsApp not installed or no handler
+    }
+}
+
+private fun isNotificationListenerEnabled(context: Context): Boolean {
+    val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        ?: return false
+    val expected = ComponentName(context, WhatsAppNotificationListener::class.java).flattenToString()
+    return flat.contains(expected)
 }
 
 private fun checkCallScreeningRole(context: Context): Boolean {
